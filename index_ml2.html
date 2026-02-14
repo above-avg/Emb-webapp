@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Color AI Embroidery Analyzer</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js"></script>
+    <style>
+        :root { --primary: #2563eb; --bg: #f1f5f9; }
+        body { font-family: 'Inter', sans-serif; background: var(--bg); display: flex; justify-content: center; padding: 20px; }
+        .card { background: white; padding: 25px; border-radius: 16px; box-shadow: 0 10px 15px rgba(0,0,0,0.1); width: 100%; max-width: 650px; }
+        .status-bar { display: flex; justify-content: space-between; align-items: center; background: #f8fafc; padding: 10px; border-radius: 8px; margin-bottom: 15px; border: 1px solid #e2e8f0; font-size: 13px; }
+        canvas { width: 100%; border-radius: 12px; cursor: crosshair; background: #eee; border: 2px solid #e2e8f0; }
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 15px 0; }
+        .slider-group { background: #eff6ff; padding: 12px; border-radius: 8px; border: 1px solid #dbeafe; grid-column: span 2; }
+        label { display: block; font-size: 11px; font-weight: 700; color: #475569; margin-bottom: 4px; }
+        input { width: 100%; padding: 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+        .btn-group { display: flex; gap: 10px; margin-top: 10px; }
+        button { flex: 1; padding: 12px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: 0.2s; }
+        .btn-reset { background: #f1f5f9; color: #475569; }
+        .btn-reset:hover { background: #e2e8f0; }
+        .results-table { width: 100%; border-top: 2px solid #f1f5f9; margin-top: 15px; padding-top: 10px; }
+        .results-table td { padding: 8px 0; font-size: 14px; }
+        .total-price { color: var(--primary); font-size: 1.4em; font-weight: 800; text-align: right; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h3 style="margin:0 0 10px 0;">🌈 Multi-Color AI Estimator</h3>
+    
+    <div class="status-bar">
+        <span id="status">Loading AI...</span>
+        <button class="btn-reset" style="padding:4px 10px; font-size:11px;" onclick="resetSelection()">Reset Selection</button>
+    </div>
+    
+    <input type="file" id="fileInput" accept="image/*">
+    <p style="font-size:11px; color:#64748b; margin: 10px 0;">Click <b>all different colors</b> in your embroidery to add them to the total.</p>
+
+    <canvas id="canvas"></canvas>
+
+    <div class="slider-group">
+        <label>Color Sensitivity: <span id="tolVal">45</span></label>
+        <input type="range" id="tolerance" min="5" max="120" value="45" oninput="refreshDisplay()">
+    </div>
+
+    <div class="controls">
+        <div><label>Pillow Width (cm)</label><input type="number" id="width" value="40"></div>
+        <div><label>Pillow Height (cm)</label><input type="number" id="height" value="40"></div>
+        <div><label>Cost (₹/cm²)</label><input type="number" id="pEmb" value="2.5"></div>
+        <div><label>Exchange Rate (₹)</label><input type="number" id="rate" value="83"></div>
+    </div>
+
+    <div class="results-table">
+        <table style="width:100%">
+            <tr><td>Total Coverage:</td><td style="text-align:right"><b id="resPct">0%</b></td></tr>
+            <tr><td>Total Area:</td><td style="text-align:right"><b id="resArea">0 cm²</b></td></tr>
+            <tr><td colspan="2" class="total-price" id="resINR">₹0.00</td></tr>
+            <tr><td colspan="2" style="text-align:right; color:#64748b; font-size:12px;" id="resUSD">$0.00</td></tr>
+        </table>
+    </div>
+</div>
+
+<script type="module">
+    import { InteractiveSegmenter, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+    let segmenter;
+    let currentImg;
+    let combinedMask = null; // Stores all selections
+    let selections = []; // Stores {mask, color} for each click
+    
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    async function init() {
+        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm");
+        segmenter = await InteractiveSegmenter.createFromOptions(vision, {
+            baseOptions: {
+                modelAssetPath: "https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite",
+                delegate: "GPU"
+            },
+            outputConfidenceMasks: true
+        });
+        document.getElementById('status').innerText = "✅ Ready";
+    }
+    init();
+
+    document.getElementById('fileInput').onchange = async (e) => {
+        const file = e.target.files[0];
+        if(!file) return;
+        currentImg = await createImageBitmap(file);
+        resetSelection();
+    };
+
+    window.resetSelection = () => {
+        if(!currentImg) return;
+        canvas.width = currentImg.width;
+        canvas.height = currentImg.height;
+        ctx.drawImage(currentImg, 0, 0);
+        combinedMask = new Uint8Array(canvas.width * canvas.height).fill(0);
+        selections = [];
+        updateUI(0);
+        document.getElementById('status').innerText = "📍 Click a color";
+    };
+
+    canvas.onclick = async (e) => {
+        if (!segmenter || !currentImg) return;
+        
+        const rect = canvas.getBoundingClientRect();
+        const x_norm = (e.clientX - rect.left) / rect.width;
+        const y_norm = (e.clientY - rect.top) / rect.height;
+
+        // Sample color
+        const x_px = Math.floor(x_norm * canvas.width);
+        const y_px = Math.floor(y_norm * canvas.height);
+        const color = ctx.getImageData(x_px, y_px, 1, 1).data;
+
+        document.getElementById('status').innerText = "🧠 Adding color...";
+        const result = await segmenter.segment(currentImg, { keypoint: { x: x_norm, y: y_norm } });
+        const mask = result.confidenceMasks[0].getAsFloat32Array();
+        
+        selections.push({ mask, color: {r: color[0], g: color[1], b: color[2]} });
+        refreshDisplay();
+    };
+
+    window.refreshDisplay = () => {
+        if(!currentImg || selections.length === 0) return;
+        
+        const tolerance = parseInt(document.getElementById('tolerance').value);
+        document.getElementById('tolVal').innerText = tolerance;
+        
+        ctx.drawImage(currentImg, 0, 0);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const pixels = imgData.data;
+        
+        // Reset combined mask for recalculation
+        combinedMask.fill(0);
+        let totalEmbPixels = 0;
+
+        // For every pixel in the image...
+        for (let i = 0; i < combinedMask.length; i++) {
+            const r = pixels[i * 4];
+            const g = pixels[i * 4 + 1];
+            const b = pixels[i * 4 + 2];
+
+            // Check against ALL saved color selections
+            for (let s of selections) {
+                const dist = Math.sqrt((r-s.color.r)**2 + (g-s.color.g)**2 + (b-s.color.b)**2);
+                
+                if (s.mask[i] > 0.5 && dist < tolerance) {
+                    combinedMask[i] = 1;
+                    break; 
+                }
+            }
+
+            if (combinedMask[i] === 1) {
+                totalEmbPixels++;
+                pixels[i * 4] = 255; pixels[i * 4 + 1] = 50; pixels[i * 4 + 2] = 50; // Red tint
+                pixels[i * 4 + 3] = 180;
+            }
+        }
+        
+        ctx.putImageData(imgData, 0, 0);
+        updateUI(totalEmbPixels / combinedMask.length);
+        document.getElementById('status').innerText = `✅ ${selections.length} color(s) tracked`;
+    };
+
+    function updateUI(ratio) {
+        const w = parseFloat(document.getElementById('width').value) || 0;
+        const h = parseFloat(document.getElementById('height').value) || 0;
+        const pE = parseFloat(document.getElementById('pEmb').value) || 0;
+        const rate = parseFloat(document.getElementById('rate').value) || 83;
+
+        const area = w * h * ratio;
+        const totalINR = area * pE;
+
+        document.getElementById('resPct').innerText = (ratio * 100).toFixed(1) + "%";
+        document.getElementById('resArea').innerText = area.toFixed(2) + " cm²";
+        document.getElementById('resINR').innerText = "₹" + totalINR.toLocaleString('en-IN', {minimumFractionDigits:2});
+        document.getElementById('resUSD').innerText = "$" + (totalINR/rate).toFixed(2);
+    }
+</script>
+</body>
+</html>

@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Embroidery Precision Tally</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.js"></script>
+    <style>
+        :root { --primary: #2563eb; --accent: #dc2626; --bg: #f1f5f9; }
+        body { font-family: 'Inter', system-ui, sans-serif; background: var(--bg); display: flex; justify-content: center; padding: 20px; }
+        .card { background: white; padding: 25px; border-radius: 16px; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.1); width: 100%; max-width: 600px; }
+        .status { font-size: 13px; color: #64748b; background: #f8fafc; padding: 8px; border-radius: 8px; text-align: center; margin-bottom: 15px; border: 1px solid #e2e8f0; }
+        canvas { width: 100%; border-radius: 12px; cursor: crosshair; margin: 15px 0; border: 2px solid #e2e8f0; background: #eee; }
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 15px; }
+        .slider-group { grid-column: span 2; background: #fffbeb; padding: 12px; border-radius: 8px; border: 1px solid #fef3c7; }
+        label { display: block; font-size: 11px; font-weight: 700; color: #475569; text-transform: uppercase; margin-bottom: 4px; }
+        input { width: 100%; padding: 10px; border: 1px solid #cbd5e1; border-radius: 6px; box-sizing: border-box; }
+        .results { width: 100%; border-spacing: 0; margin-top: 15px; }
+        .results td { padding: 10px; border-bottom: 1px solid #f1f5f9; font-size: 14px; }
+        .total { font-weight: 800; color: var(--primary); font-size: 1.2em; }
+        .hint { font-size: 11px; color: #94a3b8; text-align: center; margin-top: 5px; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h3 style="margin-top:0">🪡 Precision AI Costing</h3>
+    <div id="status" class="status">Initializing AI...</div>
+    
+    <input type="file" id="fileInput" accept="image/*">
+    <div class="hint">Upload, then <b>click the embroidery</b> to sample color & texture</div>
+
+    <canvas id="canvas"></canvas>
+
+    <div class="slider-group">
+        <label>Color Match Strictness: <span id="tolVal">40</span></label>
+        <input type="range" id="tolerance" min="5" max="150" value="40">
+        <div style="display:flex; justify-content: space-between; font-size: 9px; color: #b45309;">
+            <span>STRICT (Less Embroidery)</span>
+            <span>LOOSE (More Embroidery)</span>
+        </div>
+    </div>
+
+    <div class="controls">
+        <div><label>Width (cm)</label><input type="number" id="width" value="40"></div>
+        <div><label>Height (cm)</label><input type="number" id="height" value="40"></div>
+        <div><label>Price (₹/cm²)</label><input type="number" id="pEmb" value="2.5"></div>
+        <div><label>USD Rate (₹)</label><input type="number" id="rate" value="83"></div>
+    </div>
+
+    <table class="results">
+        <tbody id="tbody"></tbody>
+    </table>
+</div>
+
+<script type="module">
+    import { InteractiveSegmenter, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0";
+
+    let segmenter;
+    let currentImg;
+    let lastMask = null;
+    let lastTargetColor = null;
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+
+    // 1. Initialize AI
+    async function initAI() {
+        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.0/wasm");
+        segmenter = await InteractiveSegmenter.createFromOptions(vision, {
+            baseOptions: {
+                modelAssetPath: "https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite",
+                delegate: "GPU"
+            },
+            outputConfidenceMasks: true
+        });
+        document.getElementById('status').innerText = "✅ AI Ready";
+    }
+    initAI();
+
+    // 2. Handle Image Upload
+    document.getElementById('fileInput').onchange = async (e) => {
+        const file = e.target.files[0];
+        if(!file) return;
+        const bitmap = await createImageBitmap(file);
+        currentImg = bitmap;
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        ctx.drawImage(currentImg, 0, 0);
+        document.getElementById('status').innerText = "📍 Click the embroidery thread";
+    };
+
+    // 3. User Interaction (Click to Segment)
+    canvas.onclick = async (e) => {
+        if (!segmenter || !currentImg) return;
+        
+        const rect = canvas.getBoundingClientRect();
+        const x_norm = (e.clientX - rect.left) / rect.width;
+        const y_norm = (e.clientY - rect.top) / rect.height;
+
+        // Sample target color at click point
+        const x_px = Math.floor(x_norm * canvas.width);
+        const y_px = Math.floor(y_norm * canvas.height);
+        const colorData = ctx.getImageData(x_px, y_px, 1, 1).data;
+        lastTargetColor = { r: colorData[0], g: colorData[1], b: colorData[2] };
+
+        document.getElementById('status').innerText = "⏳ AI Analyzing...";
+        const result = await segmenter.segment(currentImg, { keypoint: { x: x_norm, y: y_norm } });
+        lastMask = result.confidenceMasks[0].getAsFloat32Array();
+        
+        applyPrecisionFilter();
+    };
+
+    // 4. Color Distance + AI Mask Logic
+    function applyPrecisionFilter() {
+        if (!lastMask || !lastTargetColor) return;
+
+        const tolerance = parseInt(document.getElementById('tolerance').value);
+        document.getElementById('tolVal').innerText = tolerance;
+        
+        ctx.drawImage(currentImg, 0, 0);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const pixels = imgData.data;
+        let count = 0;
+
+        for (let i = 0; i < lastMask.length; i++) {
+            const r = pixels[i * 4];
+            const g = pixels[i * 4 + 1];
+            const b = pixels[i * 4 + 2];
+
+            // Euclidean Distance formula: sqrt((r1-r2)^2 + (g1-g2)^2 + (b1-b2)^2)
+            const colorDist = Math.sqrt(
+                Math.pow(r - lastTargetColor.r, 2) + 
+                Math.pow(g - lastTargetColor.g, 2) + 
+                Math.pow(b - lastTargetColor.b, 2)
+            );
+
+            // Logic: High AI confidence AND color is within tolerance
+            if (lastMask[i] > 0.5 && colorDist < tolerance) {
+                count++;
+                pixels[i * 4] = 220;     // Red Tint Highlight
+                pixels[i * 4 + 1] = 38; 
+                pixels[i * 4 + 2] = 38;
+                pixels[i * 4 + 3] = 180; // Opacity
+            }
+        }
+        
+        ctx.putImageData(imgData, 0, 0);
+        updateResults(count / lastMask.length);
+        document.getElementById('status').innerText = "✅ Analysis Complete";
+    }
+
+    // Update results when slider moves
+    document.getElementById('tolerance').oninput = applyPrecisionFilter;
+
+    function updateResults(ratio) {
+        const w = parseFloat(document.getElementById('width').value);
+        const h = parseFloat(document.getElementById('height').value);
+        const pE = parseFloat(document.getElementById('pEmb').value);
+        const rate = parseFloat(document.getElementById('rate').value);
+
+        const area = w * h * ratio;
+        const total = area * pE;
+
+        document.getElementById('tbody').innerHTML = `
+            <tr><td>Coverage (%)</td><td><b>${(ratio * 100).toFixed(1)}%</b></td></tr>
+            <tr><td>Embroidery Area</td><td>${area.toFixed(2)} cm²</td></tr>
+            <tr class="total"><td>Cost (₹)</td><td>₹${total.toFixed(2)}</td></tr>
+            <tr class="total"><td>Cost (USD)</td><td>$${(total/rate).toFixed(2)}</td></tr>
+        `;
+    }
+</script>
+</body>
+</html>

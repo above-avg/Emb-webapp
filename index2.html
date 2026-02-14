@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pillow Costing - Dynamic Exchange</title>
+    <style>
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f0f2f5; padding: 20px; color: #333; }
+        .container { background: white; padding: 25px; border-radius: 15px; box-shadow: 0 8px 30px rgba(0,0,0,0.1); width: 100%; max-width: 600px; margin: auto; }
+        h2 { text-align: center; color: #1a2a6c; margin-bottom: 20px; }
+        .section-label { font-weight: bold; margin: 15px 0 5px; display: block; color: #555; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; }
+        .input-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 10px; }
+        input { width: 100%; padding: 12px; border: 1px solid #ccc; border-radius: 8px; box-sizing: border-box; font-size: 14px; }
+        input:focus { border-color: #1a2a6c; outline: none; box-shadow: 0 0 5px rgba(26,42,108,0.2); }
+        
+        .rate-box { background: #fffde7; padding: 10px; border-radius: 8px; border: 1px solid #fff59d; margin-bottom: 20px; }
+        
+        button { width: 100%; padding: 15px; background: linear-gradient(to right, #1a2a6c, #b21f1f); color: white; border: none; border-radius: 8px; font-size: 16px; font-weight: bold; cursor: pointer; margin-top: 10px; transition: opacity 0.2s; }
+        button:hover { opacity: 0.9; }
+
+        #preview-container { text-align: center; margin-top: 20px; display: none; }
+        #preview { max-width: 100%; height: auto; border-radius: 8px; cursor: crosshair; border: 2px solid #eee; }
+        #color-picker-info { display: flex; align-items: center; justify-content: center; margin: 10px 0; font-size: 13px; gap: 10px; }
+        #color-swatch { width: 22px; height: 22px; border-radius: 4px; border: 1px solid #999; }
+        
+        .results-table { width: 100%; border-collapse: collapse; margin-top: 25px; display: none; background: #fff; border-radius: 8px; overflow: hidden; border: 1px solid #ddd; }
+        .results-table th, .results-table td { padding: 12px; text-align: left; border-bottom: 1px solid #eee; }
+        .results-table th { background-color: #f8f9fa; color: #666; font-size: 12px; }
+        .results-table tr:last-child { background-color: #f1f8e9; font-weight: bold; font-size: 16px; }
+        
+        .currency-pair { display: flex; flex-direction: column; font-family: 'Courier New', Courier, monospace; font-weight: bold; }
+        .inr { color: #2e7d32; }
+        .usd { color: #1565c0; font-size: 0.9em; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>Fabric & Cost Analyzer</h2>
+    
+    <div class="rate-box">
+        <span class="section-label" style="margin-top:0">Today's Exchange Rate</span>
+        <div style="display:flex; align-items:center; gap:10px;">
+            <span style="font-size:14px">1 USD ($) = </span>
+            <input type="number" id="exchangeRate" value="83.00" step="0.01" style="width:120px; padding:5px 10px;">
+            <span style="font-size:14px">INR (₹)</span>
+        </div>
+    </div>
+
+    <span class="section-label">1. Image & Size</span>
+    <input type="file" id="imageUpload" accept="image/*" style="margin-bottom:10px">
+    <div class="input-grid">
+        <input type="number" id="width" placeholder="Width (cm)">
+        <input type="number" id="height" placeholder="Height (cm)">
+    </div>
+
+    <span class="section-label">2. Unit Pricing (per cm²)</span>
+    <div class="input-grid">
+        <input type="number" id="fabricPrice" placeholder="Fabric ₹/cm²" step="0.0001">
+        <input type="number" id="embroideryPrice" placeholder="Embroidery ₹/cm²" step="0.0001">
+    </div>
+
+    <button onclick="calculateAll()">Calculate Final Tally</button>
+
+    <div id="preview-container">
+        <img id="preview">
+        <div id="color-picker-info">Click fabric background: <div id="color-swatch"></div></div>
+    </div>
+
+    <table class="results-table" id="resultsTable">
+        <thead>
+            <tr>
+                <th>Component</th>
+                <th>Actual Area</th>
+                <th>Cost (INR & USD)</th>
+            </tr>
+        </thead>
+        <tbody id="tableBody"></tbody>
+    </table>
+</div>
+
+<canvas id="canvas" style="display: none;"></canvas>
+
+<script>
+    const imageUpload = document.getElementById('imageUpload');
+    const preview = document.getElementById('preview');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    let imgElement = new Image();
+    let bgR = 255, bgG = 255, bgB = 255;
+
+    imageUpload.onchange = (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            imgElement.onload = () => {
+                canvas.width = imgElement.width;
+                canvas.height = imgElement.height;
+                ctx.drawImage(imgElement, 0, 0);
+                const d = ctx.getImageData(0, 0, 1, 1).data;
+                updateColor(d[0], d[1], d[2]);
+            };
+            preview.src = event.target.result;
+            imgElement.src = event.target.result;
+            document.getElementById('preview-container').style.display = 'block';
+        };
+        reader.readAsDataURL(file);
+    };
+
+    preview.onclick = (e) => {
+        const rect = preview.getBoundingClientRect();
+        const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+        const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+        const d = ctx.getImageData(x, y, 1, 1).data;
+        updateColor(d[0], d[1], d[2]);
+    };
+
+    function updateColor(r, g, b) {
+        bgR = r; bgG = g; bgB = b;
+        document.getElementById('color-swatch').style.backgroundColor = `rgb(${r},${g},${b})`;
+    }
+
+    function formatCost(inrAmount) {
+        const currentRate = parseFloat(document.getElementById('exchangeRate').value) || 83.0;
+        const usdAmount = inrAmount / currentRate;
+        return `
+            <div class="currency-pair">
+                <span class="inr">₹${inrAmount.toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+                <span class="usd">$${usdAmount.toLocaleString('en-US', {style: 'decimal', minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
+            </div>`;
+    }
+
+    function calculateAll() {
+        const w = parseFloat(document.getElementById('width').value);
+        const h = parseFloat(document.getElementById('height').value);
+        const pFab = parseFloat(document.getElementById('fabricPrice').value);
+        const pEmb = parseFloat(document.getElementById('embroideryPrice').value);
+
+        if (!imgElement.src || !w || !h || isNaN(pFab) || isNaN(pEmb)) {
+            alert("Please fill in all dimensions, prices, and upload an image."); return;
+        }
+
+        const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+        let embPix = 0;
+        for (let i = 0; i < data.length; i += 4) {
+            const dist = Math.sqrt(Math.pow(data[i]-bgR,2)+Math.pow(data[i+1]-bgG,2)+Math.pow(data[i+2]-bgB,2));
+            if (dist > 45) embPix++;
+        }
+
+        const coverageRatio = embPix / (canvas.width * canvas.height);
+        const totalArea = w * h;
+        const embArea = totalArea * coverageRatio;
+        
+        const costFabric = totalArea * pFab;
+        const costEmb = embArea * pEmb;
+        const totalCost = costFabric + costEmb;
+
+        document.getElementById('resultsTable').style.display = 'table';
+        document.getElementById('tableBody').innerHTML = `
+            <tr>
+                <td>Plain Fabric</td>
+                <td>${totalArea.toFixed(2)} cm²</td>
+                <td>${formatCost(costFabric)}</td>
+            </tr>
+            <tr>
+                <td>Embroidery</td>
+                <td>${embArea.toFixed(2)} cm²<br><small>(${(coverageRatio*100).toFixed(1)}% coverage)</small></td>
+                <td>${formatCost(costEmb)}</td>
+            </tr>
+            <tr>
+                <td><strong>Grand Total</strong></td>
+                <td><strong>${totalArea.toFixed(2)} cm²</strong></td>
+                <td>${formatCost(totalCost)}</td>
+            </tr>
+        `;
+    }
+</script>
+</body>
+</html>
